@@ -26,10 +26,16 @@ class WalletService
             return $business;
         }
 
+        // Paystack requires a first AND last name (and phone) on the customer
+        // before it will issue a dedicated account; a business only has one
+        // name, so split it ("Mama Put Ltd" -> "Mama" / "Put Ltd").
+        [$firstName, $lastName] = $this->splitName($business->name);
+
         if (!$business->paystack_customer_code) {
             $customerResult = $this->paystackService->createCustomer([
                 'email' => $business->email,
-                'first_name' => $business->name,
+                'first_name' => $firstName,
+                'last_name' => $lastName,
                 'phone' => $business->phone,
             ]);
 
@@ -45,7 +51,13 @@ class WalletService
             $business->save();
         }
 
-        $dvaResult = $this->paystackService->createDedicatedVirtualAccount($business->paystack_customer_code);
+        // Names are sent again here so customers created before this fix
+        // (first name only) are completed by Paystack on this request.
+        $dvaResult = $this->paystackService->createDedicatedVirtualAccount($business->paystack_customer_code, [
+            'first_name' => $firstName,
+            'last_name' => $lastName,
+            'phone' => $business->phone,
+        ]);
 
         if (!$dvaResult['success']) {
             Log::error('WalletService: failed to create dedicated virtual account', [
@@ -63,6 +75,21 @@ class WalletService
         $business->save();
 
         return $business;
+    }
+
+    /**
+     * Split a business name into Paystack's required first/last name.
+     * One-word names use the same word for both.
+     *
+     * @return array{0: string, 1: string}
+     */
+    private function splitName(?string $name): array
+    {
+        $parts = preg_split('/\s+/', trim((string) $name), 2, PREG_SPLIT_NO_EMPTY);
+        $first = $parts[0] ?? 'Business';
+        $last = $parts[1] ?? $first;
+
+        return [$first, $last];
     }
 
     /**

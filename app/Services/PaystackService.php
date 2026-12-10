@@ -207,16 +207,19 @@ class PaystackService
      * Assign a dedicated virtual account (NUBAN) to a Paystack customer, so
      * bank transfers to it can be auto-matched to that business's wallet.
      */
-    public function createDedicatedVirtualAccount($customerCode)
+    public function createDedicatedVirtualAccount($customerCode, array $customerDetails = [])
     {
         try {
             $response = Http::withHeaders([
                 'Authorization' => 'Bearer ' . $this->secretKey,
                 'Content-Type' => 'application/json',
-            ])->post($this->baseUrl . '/dedicated_account', [
-                'customer' => $customerCode,
-                'preferred_bank' => config('services.paystack.dva_preferred_bank'),
-            ]);
+            ])->post($this->baseUrl . '/dedicated_account', array_merge(
+                array_filter($customerDetails, fn ($v) => $v !== null && $v !== ''),
+                [
+                    'customer' => $customerCode,
+                    'preferred_bank' => config('services.paystack.dva_preferred_bank'),
+                ]
+            ));
 
             $responseData = $response->json();
 
