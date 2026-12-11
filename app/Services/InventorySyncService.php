@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\SyncedProduct;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -49,6 +50,12 @@ class InventorySyncService
             $this->marketIdsByName = $this->fetchNameToIdMap('/api/v1/products/markets');
         }
 
+        // Not in the remembered list (e.g. a market created in the last few
+        // minutes): fetch a fresh list once so new markets work immediately.
+        if (!isset($this->marketIdsByName[$marketName])) {
+            $this->marketIdsByName = $this->fetchNameToIdMap('/api/v1/products/markets', true);
+        }
+
         return $this->marketIdsByName[$marketName] ?? null;
     }
 
@@ -62,13 +69,49 @@ class InventorySyncService
             $this->categoryIdsByName = $this->fetchNameToIdMap('/api/v1/products/categories');
         }
 
+        // Not in the remembered list (e.g. a category created in the last few
+        // minutes): fetch a fresh list once so new categories work immediately.
+        if (!isset($this->categoryIdsByName[$categoryName])) {
+            $this->categoryIdsByName = $this->fetchNameToIdMap('/api/v1/products/categories', true);
+        }
+
         return $this->categoryIdsByName[$categoryName] ?? null;
     }
 
     /**
      * @return array<string,int>
      */
-    protected function fetchNameToIdMap(string $path): array
+    protected function fetchNameToIdMap(string $path, bool $refresh = false): array
+    {
+        // Markets/categories rarely change, but fetching them cost ~0.45s on
+        // every product search. Remember them for 10 minutes; never cache an
+        // empty (failed) lookup.
+        $cacheKey = 'inventory_name_to_id:' . $path;
+        try {
+            $cached = Cache::get($cacheKey);
+        } catch (\Throwable $e) {
+            $cached = null;
+        }
+        if (!$refresh && is_array($cached) && $cached !== []) {
+            return $cached;
+        }
+
+        $map = $this->fetchNameToIdMapLive($path);
+        if ($map !== []) {
+            try {
+                Cache::put($cacheKey, $map, now()->addMinutes(10));
+            } catch (\Throwable $e) {
+                // cache unavailable -- still return the live result
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * @return array<string,int>
+     */
+    protected function fetchNameToIdMapLive(string $path): array
     {
         try {
             $response = Http::withToken($this->apiKey)->timeout(8)->get("{$this->baseUrl}{$path}");
@@ -245,7 +288,8 @@ class InventorySyncService
                     'market_id' => $marketId,
                     'category_id' => $categoryId,
                     'is_active' => true,
-                    'limit' => 100,
+                    // The picker shows at most 50 (see BusinessController::getSyncedProducts).
+                    'limit' => 50,
                 ], fn ($v) => $v !== null && $v !== ''));
         } catch (\Throwable $e) {
             Log::warning('InventorySyncService: live search failed, caller should fall back to cache', [
